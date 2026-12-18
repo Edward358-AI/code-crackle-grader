@@ -116,6 +116,7 @@ export function getRulePool(
   rule?: VaultRule | null,
   allowRepeats = false
 ): number[][] {
+  const effectiveRepeats = Boolean(allowRepeats) || rule?.kind === 'twin';
   if (length === 4 && rule?.kind === 'twin') {
     if (!cachedTwin4) {
       cachedTwin4 = getBaseCodes(4, true).filter((c) => new Set(c).size === 3);
@@ -130,7 +131,7 @@ export function getRulePool(
     }
     return cachedAscending4;
   }
-  const base = getBaseCodes(length, allowRepeats);
+  const base = getBaseCodes(length, effectiveRepeats);
   if (!rule || !rule.kind || rule.kind === 'none') return base;
   return base.filter((c) => matchesVaultRule(c, rule));
 }

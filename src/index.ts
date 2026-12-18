@@ -15,7 +15,6 @@ export {
   clueMatchesCode,
   evaluateGuess,
   findSolutions,
-  getAllCodes,
   getRedactedIndices,
   solvePuzzle,
 } from './solver.ts';

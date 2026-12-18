@@ -32,6 +32,36 @@ test('clueMatchesCode supports 0/1/2 ? redactions and ambiguous X-right clues', 
     clueMatchesCode([3, 4, 8, 9], { digits: [8, 9, 2, 1], placed: 0, wrongPos: 2, ambiguous: true }, false),
     true
   );
+
+  // 3+ redactions, duplicate indices, non-ambiguous total, repeats + ?, and validation
+  assert.equal(
+    clueMatchesCode([0, 1, 2, 4], { digits: [5, 6, 2, 3], placed: 0, wrongPos: 0, redactedIndices: [0, 1, 2] }, false),
+    true
+  );
+  assert.equal(
+    clueMatchesCode([1, 2, 3, 4], { digits: [9, 8, 3, 4], placed: 4, wrongPos: 0, redactedIndices: [0, 0] }, false),
+    false
+  );
+  assert.equal(
+    clueMatchesCode([1, 2, 3, 4], { digits: [9, 2, 3, 4], placed: 3, wrongPos: 0, total: 9, redactedIndices: [0] }, false),
+    true
+  );
+  assert.equal(
+    clueMatchesCode([1, 1, 2, 3], { digits: [1, 9, 4, 5], placed: 2, wrongPos: 0, redactedIndices: [1] }, true),
+    true
+  );
+  assert.equal(
+    clueMatchesCode([1, 1, 2, 3], { digits: [1, 9, 4, 5], placed: 2, wrongPos: 0, redactedIndices: [1] }, false),
+    false
+  );
+  assert.throws(
+    () => clueMatchesCode([1, 2, 3, 4], { digits: [1, 2, 3], placed: 1, wrongPos: 0, redactedIndices: [0] }, false),
+    /Length mismatch/
+  );
+  assert.throws(
+    () => clueMatchesCode([1, 2, 3, 4], { digits: [1, 2, 3, 4], placed: 1, wrongPos: 0, redactedIndices: [4] }, false),
+    /Invalid redacted index/
+  );
 });
 
 test('matchesVaultRule covers all 11 rule kinds accurately', () => {
@@ -91,6 +121,31 @@ test('solvePuzzle proves uniqueness across Blackout, Liar, AMC Rule Lock, and Re
     ],
   });
   assert.deepEqual(div11, { unique: true, solution: [5, 3, 2, 4], solutionsCount: 1 });
+
+  // Repeats & Twin Lock (even with allowRepeats omitted)
+  const twinSecret = [5, 5, 0, 8];
+  const twinClues = [
+    [5, 0, 1, 2],
+    [5, 5, 8, 9],
+    [3, 4, 0, 8],
+    [0, 5, 5, 8],
+  ].map((digits) => ({ digits, ...evaluateGuess(twinSecret, digits) }));
+  assert.deepEqual(
+    solvePuzzle({ length: 4, rule: { kind: 'twin' }, clues: twinClues }),
+    { unique: true, solution: [5, 5, 0, 8], solutionsCount: 1 }
+  );
+
+  const repeatSecret = [2, 2, 7, 2];
+  const repeatClues = [
+    [2, 0, 1, 3],
+    [4, 2, 5, 2],
+    [2, 2, 2, 7],
+    [6, 8, 7, 9],
+  ].map((digits) => ({ digits, ...evaluateGuess(repeatSecret, digits) }));
+  assert.deepEqual(
+    solvePuzzle({ length: 4, allowRepeats: true, clues: repeatClues }),
+    { unique: true, solution: [2, 2, 7, 2], solutionsCount: 1 }
+  );
 
   // Underdetermined puzzle reports non-unique solution count
   const under = findSolutions({

@@ -11,9 +11,6 @@
       "default": "./dist/index.js"
     }
   },
-  "bin": {
-    "crackle-grader": "./dist/cli.js"
-  },
   "scripts": {
     "typecheck": "tsc --noEmit",
     "build": "tsc",

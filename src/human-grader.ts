@@ -175,23 +175,30 @@ function codeFitsBoard(code: readonly number[], s: BoardState): boolean {
   return true;
 }
 
-function enumerateBoardCandidates(s: BoardState, limit: number): { list: number[][]; exceeded: boolean } {
+function enumerateBoardCandidates(
+  s: BoardState,
+  limit: number
+): { list: number[][]; exceeded: boolean; ruleRejected: number } {
   const list: number[][] = [];
   const current = new Array<number>(s.length);
   const used = new Uint8Array(10);
   let exceeded = false;
+  let ruleRejected = 0;
 
   // Quick lower/upper count feasibility bound
   let sumMin = 0;
   for (let d = 0; d <= 9; d++) sumMin += s.minCount[d]!;
-  if (sumMin > s.length) return { list, exceeded: false };
+  if (sumMin > s.length) return { list, exceeded: false, ruleRejected: 0 };
 
   function dfs(pos: number, remSlots: number, neededMinSum: number): void {
     if (exceeded) return;
     if (pos === s.length) {
       if (neededMinSum !== 0) return;
       const candidate = current.slice();
-      if (s.rule && s.rule.kind !== 'none' && !matchesVaultRule(candidate, s.rule)) return;
+      if (s.rule && s.rule.kind !== 'none' && !matchesVaultRule(candidate, s.rule)) {
+        ruleRejected++;
+        return;
+      }
       list.push(candidate);
       if (list.length > limit) exceeded = true;
       return;
@@ -211,7 +218,7 @@ function enumerateBoardCandidates(s: BoardState, limit: number): { list: number[
   }
 
   dfs(0, s.length, sumMin);
-  return { list, exceeded };
+  return { list, exceeded, ruleRejected };
 }
 
 function intersectCandidatesIntoBoard(
@@ -416,7 +423,7 @@ function runLayer1(
         }
         if (pruned) {
           changed = true;
-          recordStep(trace, metrics, 1, 'rule_propagation', '3 distinct Twin Lock digits found; all others eliminated');
+          recordStep(trace, metrics, 1, 'rule_propagation', `${len - 1} distinct Twin Lock digits found; all others eliminated`);
         }
       }
     } else if (s.rule?.kind === 'ascending') {
@@ -473,7 +480,7 @@ function runLayer1(
       const rIndices = getRedactedIndices(clue);
       const q = rIndices.length;
       const rSet = new Set(rIndices);
-      const total = clue.total ?? clue.placed + clue.wrongPos;
+      const total = clue.ambiguous ? (clue.total ?? clue.placed + clue.wrongPos) : clue.placed + clue.wrongPos;
 
       const visCount = Array.from({ length: 10 }, () => 0);
       for (let pos = 0; pos < len; pos++) {
@@ -675,7 +682,7 @@ function runLayer1(
           if (inter.changed) {
             changed = true;
             if (hasActiveRule && metrics) {
-              metrics.ruleEliminations += Math.max(0, enumRes.list.length - survivors.length);
+              metrics.ruleEliminations += enumRes.ruleRejected;
             }
             recordStep(
               trace,
@@ -727,7 +734,7 @@ function buildDistinctClueSummaries(
       if (s.minCount[d]! === 1) defCount++;
       else if (s.maxCount[d]! === 1 && s.minCount[d]! === 0) undecided.push(d);
     }
-    const total = clue.total ?? clue.placed + clue.wrongPos;
+    const total = clue.ambiguous ? (clue.total ?? clue.placed + clue.wrongPos) : clue.placed + clue.wrongPos;
     const maxRem = total - defCount;
     const minRem = total - rIndices.length - defCount;
     if (undecided.length === 0) continue;
@@ -795,6 +802,39 @@ function runLayer2Once(
   }
 
   // 2A. Pairwise set diff + disjoint pair saturation + disjoint complement pigeonhole
+  const applyPairDiff = (
+    winner: UndecidedSummary,
+    loser: UndecidedSummary,
+    onlyWinner: number[],
+    onlyLoser: number[]
+  ): { changed: boolean; contradiction: boolean } | null => {
+    if (onlyWinner.length === 0 || winner.minRem - loser.maxRem !== onlyWinner.length) {
+      return null;
+    }
+    let mutated = false;
+    for (const d of onlyWinner) {
+      const res = setMinCount(s, d, 1);
+      if (res.contradiction) return { changed: true, contradiction: true };
+      if (res.changed) mutated = true;
+    }
+    for (const d of onlyLoser) {
+      const res = setMaxCount(s, d, 0);
+      if (res.contradiction) return { changed: true, contradiction: true };
+      if (res.changed) mutated = true;
+    }
+    if (mutated) {
+      recordStep(
+        trace,
+        metrics,
+        2,
+        'pairwise_diff',
+        `Clue ${winner.clueIndex + 1} vs ${loser.clueIndex + 1} forces {${onlyWinner.join(',')}} IN${onlyLoser.length ? ` and {${onlyLoser.join(',')}} OUT` : ''}`
+      );
+      return { changed: true, contradiction: false };
+    }
+    return null;
+  };
+
   for (let a = 0; a < summaries.length; a++) {
     const A = summaries[a]!;
     for (let b = a + 1; b < summaries.length; b++) {
@@ -858,53 +898,10 @@ function runLayer2Once(
       }
 
       // Difference saturation (works even with '?' via minRemA - maxRemB === |onlyA|)
-      if (onlyA.length > 0 && A.minRem - B.maxRem === onlyA.length) {
-        let mutated = false;
-        for (const d of onlyA) {
-          const res = setMinCount(s, d, 1);
-          if (res.contradiction) return { changed: true, contradiction: true };
-          if (res.changed) mutated = true;
-        }
-        for (const d of onlyB) {
-          const res = setMaxCount(s, d, 0);
-          if (res.contradiction) return { changed: true, contradiction: true };
-          if (res.changed) mutated = true;
-        }
-        if (mutated) {
-          recordStep(
-            trace,
-            metrics,
-            2,
-            'pairwise_diff',
-            `Clue ${A.clueIndex + 1} vs ${B.clueIndex + 1} forces {${onlyA.join(',')}} IN${onlyB.length ? ` and {${onlyB.join(',')}} OUT` : ''}`
-          );
-          return { changed: true, contradiction: false };
-        }
-      }
-
-      if (onlyB.length > 0 && B.minRem - A.maxRem === onlyB.length) {
-        let mutated = false;
-        for (const d of onlyB) {
-          const res = setMinCount(s, d, 1);
-          if (res.contradiction) return { changed: true, contradiction: true };
-          if (res.changed) mutated = true;
-        }
-        for (const d of onlyA) {
-          const res = setMaxCount(s, d, 0);
-          if (res.contradiction) return { changed: true, contradiction: true };
-          if (res.changed) mutated = true;
-        }
-        if (mutated) {
-          recordStep(
-            trace,
-            metrics,
-            2,
-            'pairwise_diff',
-            `Clue ${B.clueIndex + 1} vs ${A.clueIndex + 1} forces {${onlyB.join(',')}} IN${onlyA.length ? ` and {${onlyA.join(',')}} OUT` : ''}`
-          );
-          return { changed: true, contradiction: false };
-        }
-      }
+      const diffAB = applyPairDiff(A, B, onlyA, onlyB);
+      if (diffAB) return diffAB;
+      const diffBA = applyPairDiff(B, A, onlyB, onlyA);
+      if (diffBA) return diffBA;
     }
   }
 
@@ -1026,6 +1023,7 @@ function runLayer3LiarDetection(
 
   // 3A. Direct 2-row contradictions (k = 2)
   const pairSurvivors = new Map<string, number[][]>();
+  let recordedPair = false;
   for (let a = 0; a < suspects.length; a++) {
     const i = suspects[a]!;
     const remI = filterPoolForClueSubset(basePool, [clues[i]!], s.allowRepeats);
@@ -1039,7 +1037,8 @@ function runLayer3LiarDetection(
           if (x !== i && x !== j) s.suspectLiars.delete(x);
         }
         metrics.liarClashOrder = metrics.liarClashOrder === 0 ? 2 : Math.min(metrics.liarClashOrder, 2);
-        if (s.suspectLiars.size < prevSize || prevSize === 2) {
+        if (s.suspectLiars.size < prevSize || (prevSize === 2 && !recordedPair)) {
+          recordedPair = true;
           recordStep(
             trace,
             metrics,
@@ -1055,6 +1054,7 @@ function runLayer3LiarDetection(
   // 3B. Minimal 3-row contradictions (k = 3) if still > 1 suspect
   if (s.suspectLiars.size > 1) {
     const curSuspects = [...s.suspectLiars];
+    let recordedTriple = false;
     for (let a = 0; a < curSuspects.length; a++) {
       const i = curSuspects[a]!;
       for (let b = a + 1; b < curSuspects.length; b++) {
@@ -1076,7 +1076,8 @@ function runLayer3LiarDetection(
             if (metrics.liarClashOrder === 0 || metrics.liarClashOrder > 3) {
               metrics.liarClashOrder = 3;
             }
-            if (s.suspectLiars.size < before || before <= 3) {
+            if (s.suspectLiars.size < before || (before <= 3 && !recordedTriple)) {
+              recordedTriple = true;
               recordStep(
                 trace,
                 metrics,
@@ -1195,7 +1196,7 @@ function pickBestHumanBranch(s: BoardState, clues: readonly Clue[]): BranchChoic
   }
 
   let bestDigit = -1;
-  let bestScore = -1;
+  let bestScore = -Infinity;
   for (let d = 0; d <= 9; d++) {
     if (s.minCount[d]! < s.maxCount[d]!) {
       const avail = getAvailableSlotsForDigit(s, d).length;
@@ -1254,7 +1255,6 @@ const MAX_TOTAL_BRANCHES = 28;
 function solveBranchRec(
   s: BoardState,
   clues: readonly Clue[],
-  pool: readonly number[][],
   depth: number,
   trace: DeductionStep[] | null,
   metrics: HumanGradeMetrics
@@ -1280,12 +1280,16 @@ function solveBranchRec(
   if (s.suspectLiars.size > 1) {
     const suspects = [...s.suspectLiars];
     const survivors: number[][] = [];
+    let brokeEarly = false;
     for (const sup of suspects) {
-      if (metrics.branchesTested >= MAX_TOTAL_BRANCHES) break;
+      if (metrics.branchesTested >= MAX_TOTAL_BRANCHES) {
+        brokeEarly = true;
+        break;
+      }
       metrics.branchesTested++;
       const child = cloneState(s);
       child.suspectLiars = new Set([sup]);
-      const res = solveBranchRec(child, clues, pool, depth + 1, trace, metrics);
+      const res = solveBranchRec(child, clues, depth + 1, trace, metrics);
       if (res.status === 'contradiction') {
         metrics.deadEnds++;
       } else if (res.status === 'solved' && res.solution) {
@@ -1294,6 +1298,7 @@ function solveBranchRec(
         return { status: 'incomplete' };
       }
     }
+    if (brokeEarly) return { status: 'incomplete' };
     if (survivors.length === 0) return { status: 'contradiction' };
     if (survivors.length === 1) {
       metrics.maxBranchDepth = Math.max(metrics.maxBranchDepth, depth + 1);
@@ -1316,14 +1321,16 @@ function solveBranchRec(
   let foundSolution: number[] | null = null;
   let multipleSols = false;
   let incomplete = false;
+  let brokeEarly = false;
 
   for (const child of choice.children) {
     if (metrics.branchesTested >= MAX_TOTAL_BRANCHES) {
       incomplete = true;
+      brokeEarly = true;
       break;
     }
     metrics.branchesTested++;
-    const res = solveBranchRec(child.state, clues, pool, nextDepth, trace, metrics);
+    const res = solveBranchRec(child.state, clues, nextDepth, trace, metrics);
     if (res.status === 'contradiction') {
       metrics.deadEnds++;
     } else if (res.status === 'solved' && res.solution) {
@@ -1339,16 +1346,18 @@ function solveBranchRec(
     }
   }
 
-  if (survivingStates.length === 0) return { status: 'contradiction' };
+  if (survivingStates.length === 0) {
+    return brokeEarly ? { status: 'incomplete' } : { status: 'contradiction' };
+  }
   if (!incomplete && !multipleSols && foundSolution) {
     return { status: 'solved', solution: foundSolution };
   }
 
-  if (depth === 0 && survivingStates.length > 0) {
+  if (!brokeEarly && depth === 0 && survivingStates.length > 0) {
     // Commit any intersection forced by surviving branches and continue at root if helpful
     const mutated = intersectBranchBoards(s, survivingStates);
     if (mutated) {
-      const again = solveBranchRec(s, clues, pool, depth, trace, metrics);
+      const again = solveBranchRec(s, clues, depth, trace, metrics);
       if (again.status === 'solved') return again;
     }
   }
@@ -1377,6 +1386,7 @@ function hardestTechniqueFromTrace(
 
 function computeHumanScore(
   hardest: TechniqueId,
+  trace: readonly DeductionStep[],
   m: HumanGradeMetrics
 ): { score: number; tier: 1 | 2 | 3 | 4 | 5; label: DifficultyLabel } {
   const tierBase: Record<TechniqueId, number> = {
@@ -1397,6 +1407,9 @@ function computeHumanScore(
   };
 
   let score = tierBase[hardest];
+  for (const step of trace) {
+    if (tierBase[step.technique] > score) score = tierBase[step.technique];
+  }
 
   // Cognitive work & search friction
   score += Math.min(10, Math.round(Math.log2(Math.max(1, m.steps)) * 2.0));
@@ -1454,10 +1467,10 @@ function computeHumanScore(
 export function gradePuzzleHuman(puzzle: PuzzleInput): HumanGrade {
   const clues = puzzle.clues;
   const length = puzzle.length ?? clues[0]?.digits.length ?? 4;
-  const allowRepeats = Boolean(puzzle.allowRepeats);
+  const rule = puzzle.rule ?? puzzle.dailyRule ?? null;
+  const allowRepeats = Boolean(puzzle.allowRepeats) || rule?.kind === 'twin';
   const liarCount = puzzle.liarCount ?? (puzzle.hasLiar ? 1 : 0);
   const hasLiar = liarCount === 1;
-  const rule = puzzle.rule ?? puzzle.dailyRule ?? null;
 
   const exact = solvePuzzle(puzzle);
 
@@ -1495,7 +1508,6 @@ export function gradePuzzleHuman(puzzle: PuzzleInput): HumanGrade {
   }
 
   const state = createInitialState(length, allowRepeats, rule, clues, hasLiar);
-  const pool = getRulePool(length, rule, allowRepeats);
 
   if (liarCount > 1) {
     metrics.unsolvedShallow = true;
@@ -1503,11 +1515,12 @@ export function gradePuzzleHuman(puzzle: PuzzleInput): HumanGrade {
   } else {
     if (hasLiar) {
       // Run any pre-verified bonus clues first via Layer 1-2, then unmask liar in Layer 3
+      const pool = getRulePool(length, rule, allowRepeats);
       propagateLayers1And2(state, clues, trace, metrics);
       runLayer3LiarDetection(state, clues, pool, trace, metrics);
     }
 
-    const res = solveBranchRec(state, clues, pool, 0, trace, metrics);
+    const res = solveBranchRec(state, clues, 0, trace, metrics);
     if (res.status !== 'solved' || res.solution?.join('') !== exact.solution.join('')) {
       metrics.unsolvedShallow = true;
       recordStep(
@@ -1521,7 +1534,7 @@ export function gradePuzzleHuman(puzzle: PuzzleInput): HumanGrade {
   }
 
   const hardestTechnique = hardestTechniqueFromTrace(trace, metrics);
-  const { score, tier, label } = computeHumanScore(hardestTechnique, metrics);
+  const { score, tier, label } = computeHumanScore(hardestTechnique, trace, metrics);
 
   return {
     unique: true,

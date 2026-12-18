@@ -6,10 +6,6 @@ const GUESS_FREQ = new Uint8Array(10);
 const REDACT_CODE_FREQ = new Uint8Array(10);
 const REDACT_VIS_FREQ = new Uint8Array(10);
 
-export function getAllCodes(length: number, allowRepeats = false): number[][] {
-  return getBaseCodes(length, allowRepeats);
-}
-
 export function evaluateGuess(
   secret: readonly number[],
   guess: readonly number[]
@@ -41,7 +37,7 @@ export function evaluateGuess(
 
 export function getRedactedIndices(clue: Clue): number[] {
   if (Array.isArray(clue.redactedIndices) && clue.redactedIndices.length > 0) {
-    return clue.redactedIndices.slice();
+    return [...new Set(clue.redactedIndices)];
   }
   return Number.isInteger(clue.redactedIndex) ? [clue.redactedIndex as number] : [];
 }
@@ -55,13 +51,16 @@ function clueMatchesFeedback(placed: number, wrongPos: number, clue: Clue): bool
 }
 
 /**
- * Exact clue match supporting normal, ambiguous ("X right"), repeated digits, and 0/1/2 '?' slots.
+ * Exact clue match supporting normal, ambiguous ("X right"), repeated digits, and 0..N '?' slots.
  */
 export function clueMatchesCode(
   code: readonly number[],
   clue: Clue,
   allowRepeats = false
 ): boolean {
+  if (code.length !== clue.digits.length) {
+    throw new Error(`Length mismatch: secret=${code.length}, guess=${clue.digits.length}`);
+  }
   const rIndices = getRedactedIndices(clue);
   if (rIndices.length === 0) {
     const fb = evaluateGuess(code, clue.digits);
@@ -69,10 +68,17 @@ export function clueMatchesCode(
   }
 
   const len = code.length;
+  for (let i = 0; i < rIndices.length; i++) {
+    const idx = rIndices[i]!;
+    if (!Number.isInteger(idx) || idx < 0 || idx >= len) {
+      throw new Error(`Invalid redacted index: ${idx} for length=${len}`);
+    }
+  }
+
   const targetP = clue.placed;
   const targetW = clue.wrongPos;
-  const targetT = clue.total ?? targetP + targetW;
   const amb = Boolean(clue.ambiguous);
+  const targetT = amb ? (clue.total ?? targetP + targetW) : targetP + targetW;
 
   const r0 = rIndices[0]!;
   const r1 = rIndices.length > 1 ? rIndices[1]! : -1;
@@ -82,7 +88,8 @@ export function clueMatchesCode(
   REDACT_VIS_FREQ.fill(0);
   for (let i = 0; i < len; i++) {
     REDACT_CODE_FREQ[code[i]!]!++;
-    if (i !== r0 && i !== r1) {
+    const isRedacted = rIndices.length <= 2 ? (i === r0 || i === r1) : rIndices.includes(i);
+    if (!isRedacted) {
       const g = clue.digits[i]!;
       REDACT_VIS_FREQ[g]!++;
       if (code[i] === g) basePlaced++;
@@ -96,7 +103,36 @@ export function clueMatchesCode(
     baseTotal += a < b ? a : b;
   }
 
-  if (rIndices.length >= 2) {
+  if (rIndices.length > 2) {
+    const q = rIndices.length;
+    if (targetT < baseTotal || targetT > baseTotal + q) return false;
+    if (!amb && (targetP < basePlaced || targetP > basePlaced + q)) return false;
+
+    const dfs = (k: number, p: number, t: number): boolean => {
+      const rem = q - k;
+      if (t > targetT || t + rem < targetT) return false;
+      if (!amb && (p > targetP || p + rem < targetP)) return false;
+      if (k === q) return amb ? t === targetT : p === targetP && t - p === targetW;
+
+      const slot = rIndices[k]!;
+      const targetDigit = code[slot]!;
+      for (let d = 0; d < 10; d++) {
+        const curVis = REDACT_VIS_FREQ[d]!;
+        if (!allowRepeats && curVis > 0) continue;
+        const nextP = p + (d === targetDigit ? 1 : 0);
+        const nextT = t + (curVis < REDACT_CODE_FREQ[d]! ? 1 : 0);
+        REDACT_VIS_FREQ[d] = curVis + 1;
+        const ok = dfs(k + 1, nextP, nextT);
+        REDACT_VIS_FREQ[d] = curVis;
+        if (ok) return true;
+      }
+      return false;
+    };
+
+    return dfs(0, basePlaced, baseTotal);
+  }
+
+  if (rIndices.length === 2) {
     if (targetT < baseTotal || targetT > baseTotal + 2) return false;
     if (!amb && (targetP < basePlaced || targetP > basePlaced + 2)) return false;
 
@@ -165,9 +201,9 @@ export function findSolutions(puzzle: PuzzleInput): number[][] {
   const clues = puzzle.clues;
   const firstClue = clues[0];
   const length = puzzle.length ?? firstClue?.digits.length ?? 4;
-  const allowRepeats = Boolean(puzzle.allowRepeats);
-  const liarCount = puzzle.liarCount ?? (puzzle.hasLiar ? 1 : 0);
   const rule = puzzle.rule ?? puzzle.dailyRule ?? null;
+  const allowRepeats = Boolean(puzzle.allowRepeats) || rule?.kind === 'twin';
+  const liarCount = puzzle.liarCount ?? (puzzle.hasLiar ? 1 : 0);
 
   const pool = getRulePool(length, rule, allowRepeats);
   const results: number[][] = [];

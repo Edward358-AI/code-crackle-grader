@@ -138,10 +138,10 @@ async function main(): Promise<void> {
     const branches: number[] = [];
     const techs: TechniqueId[] = [];
     let fallbacks = 0;
+    const generatedList = dates.map((dk) => dailyMod.generateDailyPuzzle(dk));
     const t0 = performance.now();
 
-    for (const dk of dates) {
-      const generated = dailyMod.generateDailyPuzzle(dk);
+    for (const generated of generatedList) {
       const grade = gradePuzzleHuman({
         ...generated.puzzle,
         rule: generated.rule,
