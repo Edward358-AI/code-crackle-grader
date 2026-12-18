@@ -1,0 +1,35 @@
+{
+  "name": "code-crackle-grader",
+  "version": "0.1.0",
+  "description": "Exact CSP solver and layered human-difficulty deduction grader for Code Crackle vault puzzles",
+  "type": "module",
+  "main": "./dist/index.js",
+  "types": "./dist/index.d.ts",
+  "exports": {
+    ".": {
+      "types": "./dist/index.d.ts",
+      "default": "./dist/index.js"
+    }
+  },
+  "bin": {
+    "crackle-grader": "./dist/cli.js"
+  },
+  "scripts": {
+    "typecheck": "tsc --noEmit",
+    "build": "tsc",
+    "test": "node --test tests/solver.test.ts tests/grader.test.ts",
+    "bench": "node src/cli.ts"
+  },
+  "keywords": [
+    "code-crackle",
+    "puzzle",
+    "csp",
+    "mastermind",
+    "difficulty-grader"
+  ],
+  "license": "MIT",
+  "devDependencies": {
+    "@types/node": "^26.6.12",
+    "typescript": "^5.8.0"
+  }
+}
